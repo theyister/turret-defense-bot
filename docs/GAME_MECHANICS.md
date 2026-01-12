@@ -23,7 +23,7 @@ TurretDefense is a tower defense game hosted on Reddit (r/TurretDefense). Player
 - **Speed Controls** - 0x (paused), 1x (normal), 2x (fast), 3x (fastest)
 
 ### Grid
-- 16x16 cell grid
+- 28x20 cell playable grid (30x22 full battlefield including borders)
 - Turrets block enemy movement and attack nearby enemies
 - Enemies follow paths toward the core/base
 - Strategic maze building extends enemy travel distance
@@ -173,9 +173,10 @@ Prestige points are earned at the end of each run based on performance. These ar
 ## Technical Notes
 
 ### Grid Coordinates
-- Grid is 16x16 (0-15 for x and y)
+- Playable grid is 28x20 (0-27 for x, 0-19 for y)
+- Full battlefield is 30x22 (includes border/UI elements)
 - Origin (0,0) is top-left corner
-- Core typically located at grid center (8, 8)
+- Core typically located at grid center (14, 10)
 
 ### Color Detection (for bot)
 | Turret | RGB Range |

@@ -10,6 +10,7 @@ import io
 
 from loguru import logger
 
+from .constants import GRID_WIDTH, GRID_HEIGHT
 from .models import GameState, CellState, TurretType, GameScreen
 
 
@@ -376,12 +377,12 @@ class GameStateParser:
     def _detect_grid(self, img: np.ndarray) -> None:
         """Detect the game grid boundaries and cell size."""
         # TODO: Implement grid detection using edge detection
-        # For now, use placeholder values that will need calibration
+        # For now, use constants that reflect actual game dimensions
         logger.warning("Grid detection not implemented - using defaults")
-        self._grid_bounds = (100, 100, 800, 600)  # Placeholder
-        self._cell_size = 40  # Placeholder
-        self._grid_width = 20  # Placeholder
-        self._grid_height = 15  # Placeholder
+        self._grid_bounds = (100, 100, 800, 600)  # Placeholder - needs calibration
+        self._cell_size = 40  # Placeholder - needs calibration
+        self._grid_width = GRID_WIDTH  # 28 cells wide
+        self._grid_height = GRID_HEIGHT  # 20 cells tall
 
     def _parse_grid(self, img: np.ndarray) -> list[list[CellState]]:
         """Parse the grid state from the image."""

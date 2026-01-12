@@ -5,6 +5,7 @@ from collections import deque
 
 from loguru import logger
 
+from .constants import GRID_WIDTH, GRID_HEIGHT, CORE_X, CORE_Y
 from .maze import MazeBuilder, TowerPlacement
 from .models import GameState, BotAction, Action, TurretType, CellState
 
@@ -94,10 +95,10 @@ class StrategyEngine:
         # Generate maze plan on first call
         if not self._maze_placements:
             builder = MazeBuilder(
-                grid_width=state.grid_width or 16,
-                grid_height=state.grid_height or 16,
-                core_x=state.core_x or 8,
-                core_y=state.core_y or 8,
+                grid_width=state.grid_width or GRID_WIDTH,
+                grid_height=state.grid_height or GRID_HEIGHT,
+                core_x=state.core_x or CORE_X,
+                core_y=state.core_y or CORE_Y,
             )
             self._maze_placements = builder.build_optimal_maze()
             logger.info(f"Generated maze with {len(self._maze_placements)} placements")

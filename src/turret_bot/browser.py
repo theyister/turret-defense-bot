@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from loguru import logger
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Error as PlaywrightError
 
+from .constants import GRID_WIDTH, GRID_HEIGHT
 from .models import BotAction, Action, TurretType, PrestigeUpgrade
 
 load_dotenv()
@@ -31,8 +32,8 @@ class BrowserController:
     IFRAME_WIDTH = 732
     IFRAME_HEIGHT = 512
 
-    # Grid dimensions
-    GRID_SIZE = 16  # 16x16 grid
+    # Grid dimensions (from constants - 28x20 playable grid)
+    # These are used for pixel coordinate calculations
 
     # Grid area within the iframe (as fraction of iframe dimensions)
     # The game grid typically has some padding/UI around it
@@ -267,20 +268,20 @@ class BrowserController:
             await self.click_start_game()
 
     async def _click_grid_cell(self, game: Page, x: int, y: int) -> None:
-        """Click a specific grid cell. Maps grid coordinates (0-15) to pixel coordinates."""
-        if not (0 <= x < self.GRID_SIZE and 0 <= y < self.GRID_SIZE):
+        """Click a specific grid cell. Maps grid coordinates to pixel coordinates."""
+        if not (0 <= x < GRID_WIDTH and 0 <= y < GRID_HEIGHT):
             logger.warning(f"Grid coordinates out of bounds: ({x}, {y})")
             return
 
         # Calculate the usable grid area within the iframe
         grid_left = self.IFRAME_X + int(self.IFRAME_WIDTH * self.GRID_PADDING_LEFT)
         grid_top = self.IFRAME_Y + int(self.IFRAME_HEIGHT * self.GRID_PADDING_TOP)
-        grid_width = int(self.IFRAME_WIDTH * (1 - self.GRID_PADDING_LEFT - self.GRID_PADDING_RIGHT))
-        grid_height = int(self.IFRAME_HEIGHT * (1 - self.GRID_PADDING_TOP - self.GRID_PADDING_BOTTOM))
+        grid_pixel_width = int(self.IFRAME_WIDTH * (1 - self.GRID_PADDING_LEFT - self.GRID_PADDING_RIGHT))
+        grid_pixel_height = int(self.IFRAME_HEIGHT * (1 - self.GRID_PADDING_TOP - self.GRID_PADDING_BOTTOM))
 
         # Calculate cell dimensions
-        cell_width = grid_width / self.GRID_SIZE
-        cell_height = grid_height / self.GRID_SIZE
+        cell_width = grid_pixel_width / GRID_WIDTH
+        cell_height = grid_pixel_height / GRID_HEIGHT
 
         # Calculate pixel position (center of cell)
         pixel_x = int(grid_left + (x + 0.5) * cell_width)
@@ -293,11 +294,11 @@ class BrowserController:
         """Convert grid coordinates to pixel coordinates. Useful for calibration."""
         grid_left = self.IFRAME_X + int(self.IFRAME_WIDTH * self.GRID_PADDING_LEFT)
         grid_top = self.IFRAME_Y + int(self.IFRAME_HEIGHT * self.GRID_PADDING_TOP)
-        grid_width = int(self.IFRAME_WIDTH * (1 - self.GRID_PADDING_LEFT - self.GRID_PADDING_RIGHT))
-        grid_height = int(self.IFRAME_HEIGHT * (1 - self.GRID_PADDING_TOP - self.GRID_PADDING_BOTTOM))
+        grid_pixel_width = int(self.IFRAME_WIDTH * (1 - self.GRID_PADDING_LEFT - self.GRID_PADDING_RIGHT))
+        grid_pixel_height = int(self.IFRAME_HEIGHT * (1 - self.GRID_PADDING_TOP - self.GRID_PADDING_BOTTOM))
 
-        cell_width = grid_width / self.GRID_SIZE
-        cell_height = grid_height / self.GRID_SIZE
+        cell_width = grid_pixel_width / GRID_WIDTH
+        cell_height = grid_pixel_height / GRID_HEIGHT
 
         pixel_x = int(grid_left + (x + 0.5) * cell_width)
         pixel_y = int(grid_top + (y + 0.5) * cell_height)
@@ -387,18 +388,22 @@ class BrowserController:
         return page_x, page_y
 
     async def click_start_game(self) -> None:
-        """Click START GAME button from main menu using text locator."""
+        """Click START GAME / NEW GAME button from main menu using text locator."""
         try:
-            # Find game iframe and click START GAME text
+            # Find game iframe and click game start button
+            # Handle different menu states: START GAME, NEW GAME, CONTINUE SAVED GAME
+            button_texts = ["NEW GAME", "START GAME", "CONTINUE SAVED GAME"]
+
             for frame in self._page.frames:
                 if frame.url and ('blocks' in frame.url or 'devvit' in frame.url):
-                    try:
-                        await frame.locator("text=START GAME").click(force=True, timeout=5000)
-                        logger.info("Clicked START GAME via locator")
-                        await asyncio.sleep(0.5)
-                        return
-                    except Exception as e:
-                        logger.debug(f"Locator click failed: {e}")
+                    for text in button_texts:
+                        try:
+                            await frame.locator(f"text={text}").click(force=True, timeout=3000)
+                            logger.info(f"Clicked '{text}' via locator")
+                            await asyncio.sleep(0.5)
+                            return
+                        except Exception:
+                            continue
 
             # Fallback to coordinate click
             x_frac, y_frac = self.MENU_BUTTONS["start_game"]
@@ -433,11 +438,63 @@ class BrowserController:
 
     async def click_continue(self) -> None:
         """Click continue/collect prestige button on game over screen."""
-        x_frac, y_frac = self.GAME_OVER_BUTTONS["continue"]
-        x, y = self._iframe_to_page_coords(x_frac, y_frac)
-        logger.info(f"Clicking CONTINUE at ({x}, {y})")
-        await self._page.mouse.click(x, y)
-        await asyncio.sleep(0.5)
+        # Try JavaScript click first - most reliable
+        try:
+            frame = await self.get_game_frame()
+            if frame:
+                # Try to find and click button with Play Again text using JS
+                clicked = await frame.evaluate("""
+                    () => {
+                        const buttons = document.querySelectorAll('button, div[role="button"], [onclick]');
+                        for (const btn of buttons) {
+                            const text = btn.textContent || btn.innerText || '';
+                            if (text.includes('Play Again') || text.includes('Continue')) {
+                                btn.click();
+                                return true;
+                            }
+                        }
+                        // Also try any clickable elements
+                        const clickables = document.querySelectorAll('[class*="button"], [class*="btn"]');
+                        for (const el of clickables) {
+                            const text = el.textContent || el.innerText || '';
+                            if (text.includes('Play Again') || text.includes('Continue')) {
+                                el.click();
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                """)
+                if clicked:
+                    logger.info("Clicked Play Again button via JavaScript")
+                    await asyncio.sleep(1.0)
+                    return
+        except Exception as e:
+            logger.debug(f"JavaScript click failed: {e}")
+
+        # Try locator-based click
+        try:
+            frame = await self.get_game_frame()
+            if frame:
+                for text in ["Play Again", "Continue"]:
+                    try:
+                        await frame.locator(f"text={text}").first.click(timeout=2000)
+                        logger.info(f"Clicked '{text}' button via locator")
+                        await asyncio.sleep(1.0)
+                        return
+                    except Exception:
+                        continue
+        except Exception as e:
+            logger.debug(f"Locator click failed: {e}")
+
+        # Fall back to coordinate-based click with multiple positions
+        # Try different y positions to find the button
+        for y_frac in [0.78, 0.80, 0.82, 0.75]:
+            x_frac = 0.50
+            x, y = self._iframe_to_page_coords(x_frac, y_frac)
+            logger.info(f"Clicking CONTINUE at ({x}, {y}) [y_frac={y_frac}]")
+            await self._page.mouse.click(x, y)
+            await asyncio.sleep(0.3)
 
     async def click_back(self) -> None:
         """Click back/close button (e.g., in research lab)."""
