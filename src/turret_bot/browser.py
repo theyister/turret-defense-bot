@@ -7,11 +7,16 @@ from typing import Optional
 
 from dotenv import load_dotenv
 from loguru import logger
-from playwright.async_api import async_playwright, Browser, BrowserContext, Page
+from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Error as PlaywrightError
 
 from .models import BotAction, Action, TurretType, PrestigeUpgrade
 
 load_dotenv()
+
+
+class BrowserClosedError(Exception):
+    """Raised when browser/page is closed unexpectedly."""
+    pass
 
 
 class BrowserController:
@@ -38,13 +43,13 @@ class BrowserController:
 
     # Main menu button positions (as fraction of iframe dimensions)
     # Buttons are centered horizontally, stacked vertically
-    # Calibrated from screenshot analysis 2026-01-11
+    # Calibrated from visual inspection of tick_000000.png
     MENU_BUTTONS = {
-        "start_game": (0.50, 0.40),      # START GAME (large blue button)
+        "start_game": (0.50, 0.41),      # START GAME (large blue button)
         "how_to_play": (0.50, 0.50),     # HOW TO PLAY (text link)
-        "research_lab": (0.50, 0.58),    # RESEARCH LAB
-        "achievements": (0.50, 0.66),    # ACHIEVEMENTS
-        "leaderboard": (0.50, 0.74),     # LEADERBOARD
+        "research_lab": (0.50, 0.57),    # RESEARCH LAB
+        "achievements": (0.50, 0.64),    # ACHIEVEMENTS
+        "leaderboard": (0.50, 0.71),     # LEADERBOARD
     }
 
     # Game over screen button positions
@@ -77,16 +82,38 @@ class BrowserController:
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
         self._page: Optional[Page] = None
+        self._headless: bool = False
+
+    def is_alive(self) -> bool:
+        """Check if the browser and page are still alive and usable.
+
+        Returns:
+            True if browser is ready to use, False otherwise.
+        """
+        if self._context is None or self._page is None:
+            return False
+        try:
+            # Check if page is still connected
+            return not self._page.is_closed()
+        except Exception:
+            return False
+
+    def _ensure_alive(self) -> None:
+        """Raise BrowserClosedError if browser is not alive."""
+        if not self.is_alive():
+            raise BrowserClosedError("Browser or page has been closed")
 
     async def start(self, headless: bool = False) -> None:
         """Start the browser and navigate to the game."""
         logger.info("Starting browser...")
 
+        self._headless = headless
         self.USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
         self._playwright = await async_playwright().start()
 
-        # Use persistent context to keep login state (Firefox for better compatibility)
+        # Use persistent context to keep login state
+        # Using Firefox which works better with this system
         self._context = await self._playwright.firefox.launch_persistent_context(
             user_data_dir=str(self.USER_DATA_DIR),
             headless=headless,
@@ -135,6 +162,7 @@ class BrowserController:
 
     async def navigate_to_game(self) -> None:
         """Navigate to the game post."""
+        self._ensure_alive()
         logger.info(f"Navigating to {self.GAME_URL}")
         await self._page.goto(self.GAME_URL, wait_until="domcontentloaded", timeout=60000)
 
@@ -143,8 +171,40 @@ class BrowserController:
         logger.info("Navigation complete")
 
     async def screenshot(self, path: Optional[str] = None) -> bytes:
-        """Take a screenshot of the game area."""
+        """Take a screenshot of the game area.
+
+        Raises:
+            BrowserClosedError: If the browser/page has been closed.
+        """
+        self._ensure_alive()
         return await self._page.screenshot(path=path, full_page=False)
+
+    async def restart(self) -> None:
+        """Restart the browser after a crash. Closes existing resources and starts fresh."""
+        logger.warning("Restarting browser...")
+
+        # Clean up existing resources
+        try:
+            if self._context:
+                await self._context.close()
+        except Exception as e:
+            logger.debug(f"Error closing context during restart: {e}")
+
+        try:
+            if self._playwright:
+                await self._playwright.stop()
+        except Exception as e:
+            logger.debug(f"Error stopping playwright during restart: {e}")
+
+        self._context = None
+        self._page = None
+        self._playwright = None
+
+        # Wait a moment for cleanup
+        await asyncio.sleep(1)
+
+        # Start fresh
+        await self.start(headless=self._headless)
 
     async def click(self, x: int, y: int) -> None:
         """Click at specific coordinates."""
@@ -395,9 +455,20 @@ class BrowserController:
         logger.info("Login detected!")
 
     async def close(self) -> None:
-        """Close browser and cleanup."""
-        if self._context:
-            await self._context.close()
-        if self._playwright:
-            await self._playwright.stop()
+        """Close browser and cleanup safely."""
+        try:
+            if self._context:
+                await self._context.close()
+        except Exception as e:
+            logger.debug(f"Error closing context: {e}")
+
+        try:
+            if self._playwright:
+                await self._playwright.stop()
+        except Exception as e:
+            logger.debug(f"Error stopping playwright: {e}")
+
+        self._context = None
+        self._page = None
+        self._playwright = None
         logger.info("Browser closed")

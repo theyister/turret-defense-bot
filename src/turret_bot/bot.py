@@ -7,7 +7,7 @@ from typing import Optional
 
 from loguru import logger
 
-from .browser import BrowserController
+from .browser import BrowserController, BrowserClosedError
 from .models import GameState, GameScreen, PrestigeUpgrade
 from .parser import GameStateParser
 from .stats import (
@@ -117,9 +117,11 @@ class TurretBot:
             logger.warning(f"Could not click Play Now: {e}")
 
     async def run(self) -> None:
-        """Main bot loop with full game lifecycle."""
+        """Main bot loop with full game lifecycle and automatic browser recovery."""
         self._running = True
         tick = 0
+        consecutive_errors = 0
+        max_consecutive_errors = 5
 
         logger.info("Starting main loop with prestige system...")
 
@@ -127,6 +129,9 @@ class TurretBot:
             try:
                 # Take screenshot
                 screenshot = await self.browser.screenshot()
+
+                # Reset error counter on success
+                consecutive_errors = 0
 
                 # Save periodic screenshots for debugging
                 if tick % 30 == 0:
@@ -166,13 +171,68 @@ class TurretBot:
             except KeyboardInterrupt:
                 logger.info("Interrupted by user")
                 break
+
+            except BrowserClosedError as e:
+                logger.error(f"Browser closed unexpectedly: {e}")
+                await self._recover_browser()
+                # Reset tick to re-initialize game state
+                tick = 0
+
             except Exception as e:
-                logger.error(f"Error in main loop: {e}")
-                await asyncio.sleep(self.tick_rate)
+                error_msg = str(e).lower()
+                # Check if this is a browser/page closed error from playwright
+                if "closed" in error_msg or "target" in error_msg or "context" in error_msg:
+                    logger.error(f"Browser appears to have crashed: {e}")
+                    await self._recover_browser()
+                    tick = 0
+                else:
+                    consecutive_errors += 1
+                    logger.error(f"Error in main loop ({consecutive_errors}/{max_consecutive_errors}): {e}")
+
+                    if consecutive_errors >= max_consecutive_errors:
+                        logger.warning(f"Too many consecutive errors, attempting browser restart...")
+                        await self._recover_browser()
+                        consecutive_errors = 0
+                        tick = 0
+                    else:
+                        await asyncio.sleep(self.tick_rate)
 
         # Save stats on exit
         self.stats.save(self.STATS_FILE)
         logger.info(self.stats.get_summary())
+
+    async def _recover_browser(self) -> None:
+        """Recover from a browser crash by restarting and navigating back to game."""
+        logger.info("Attempting to recover browser...")
+
+        # Save current run state if in progress
+        if self._current_run:
+            self._current_run.end_time = datetime.now()
+            self.stats.add_run(self._current_run)
+            self.stats.save(self.STATS_FILE)
+            self._current_run = None
+            logger.info("Saved interrupted run stats")
+
+        try:
+            # Restart browser
+            await self.browser.restart()
+
+            # Navigate back to game
+            await self.browser.navigate_to_game()
+
+            # Wait for page to load
+            logger.info("Waiting for page to reload...")
+            await asyncio.sleep(5)
+
+            # Click through initial loading screen
+            await self._click_play_now()
+
+            logger.info("Browser recovered successfully!")
+
+        except Exception as e:
+            logger.error(f"Failed to recover browser: {e}")
+            # Wait longer before retry
+            await asyncio.sleep(10)
 
     async def _handle_game_over(self, state: GameState) -> None:
         """Handle game over - collect prestige and prepare for next run.
