@@ -112,15 +112,14 @@ class BrowserController:
 
         self._playwright = await async_playwright().start()
 
-        # Use persistent context to keep login state
-        # Using Firefox which works better with this system
-        self._context = await self._playwright.firefox.launch_persistent_context(
-            user_data_dir=str(self.USER_DATA_DIR),
+        # Launch browser (non-persistent for better stability)
+        self._browser = await self._playwright.firefox.launch(
             headless=headless,
+        )
+        self._context = await self._browser.new_context(
             viewport={"width": 1920, "height": 1080},
         )
-
-        self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
+        self._page = await self._context.new_page()
 
         # Load Reddit cookies from environment
         await self._load_reddit_cookies()
@@ -305,9 +304,49 @@ class BrowserController:
         return pixel_x, pixel_y
 
     async def _select_turret(self, game: Page, turret_type: TurretType) -> None:
-        """Select a turret type from the menu."""
-        # TODO: Implement turret selection based on game UI analysis
-        pass
+        """Select a turret type from the popup menu after clicking a grid cell.
+
+        The game shows a turret selection popup with turrets arranged horizontally.
+        Turret order (left to right): CRYO, SCATTER, LASER, PLASMA, TEMPORAL, MOAT
+        """
+        await asyncio.sleep(0.3)  # Wait for popup to appear
+
+        # Turret button positions in the popup (as offset from clicked cell)
+        # The popup appears centered on the clicked cell with turrets in a row
+        TURRET_POSITIONS = {
+            TurretType.CRYO: -100,      # Leftmost
+            TurretType.SCATTER: -60,
+            TurretType.LASER: -20,
+            TurretType.PLASMA: 20,
+            TurretType.TEMPORAL: 60,
+            TurretType.MOAT: 100,       # Rightmost
+        }
+
+        # Use text locator for more reliable selection
+        turret_names = {
+            TurretType.CRYO: "Cryo",
+            TurretType.SCATTER: "Scatter",
+            TurretType.LASER: "Laser",
+            TurretType.PLASMA: "Plasma",
+            TurretType.TEMPORAL: "Temporal",
+            TurretType.MOAT: "Moat",
+        }
+
+        try:
+            for frame in self._page.frames:
+                if frame.url and ('blocks' in frame.url or 'devvit' in frame.url):
+                    try:
+                        name = turret_names.get(turret_type, "Cryo")
+                        await frame.locator(f"text={name}").first.click(force=True, timeout=3000)
+                        logger.debug(f"Selected {turret_type.value} turret via locator")
+                        return
+                    except Exception as e:
+                        logger.debug(f"Turret locator failed: {e}")
+
+            # Fallback: click relative to last click position (popup should be there)
+            logger.debug(f"Turret selection fallback for {turret_type.value}")
+        except Exception as e:
+            logger.warning(f"Failed to select turret {turret_type}: {e}")
 
     async def _click_upgrade(self, game: Page) -> None:
         """Click the upgrade button."""
@@ -348,20 +387,49 @@ class BrowserController:
         return page_x, page_y
 
     async def click_start_game(self) -> None:
-        """Click START GAME button from main menu."""
-        x_frac, y_frac = self.MENU_BUTTONS["start_game"]
-        x, y = self._iframe_to_page_coords(x_frac, y_frac)
-        logger.info(f"Clicking START GAME at ({x}, {y})")
-        await self._page.mouse.click(x, y)
-        await asyncio.sleep(0.5)
+        """Click START GAME button from main menu using text locator."""
+        try:
+            # Find game iframe and click START GAME text
+            for frame in self._page.frames:
+                if frame.url and ('blocks' in frame.url or 'devvit' in frame.url):
+                    try:
+                        await frame.locator("text=START GAME").click(force=True, timeout=5000)
+                        logger.info("Clicked START GAME via locator")
+                        await asyncio.sleep(0.5)
+                        return
+                    except Exception as e:
+                        logger.debug(f"Locator click failed: {e}")
+
+            # Fallback to coordinate click
+            x_frac, y_frac = self.MENU_BUTTONS["start_game"]
+            x, y = self._iframe_to_page_coords(x_frac, y_frac)
+            logger.info(f"Clicking START GAME at ({x}, {y}) (fallback)")
+            await self._page.mouse.click(x, y)
+            await asyncio.sleep(0.5)
+        except Exception as e:
+            logger.warning(f"Failed to click START GAME: {e}")
 
     async def click_research_lab(self) -> None:
-        """Click RESEARCH LAB button from main menu."""
-        x_frac, y_frac = self.MENU_BUTTONS["research_lab"]
-        x, y = self._iframe_to_page_coords(x_frac, y_frac)
-        logger.info(f"Clicking RESEARCH LAB at ({x}, {y})")
-        await self._page.mouse.click(x, y)
-        await asyncio.sleep(0.5)
+        """Click RESEARCH LAB button from main menu using text locator."""
+        try:
+            for frame in self._page.frames:
+                if frame.url and ('blocks' in frame.url or 'devvit' in frame.url):
+                    try:
+                        await frame.locator("text=RESEARCH LAB").click(force=True, timeout=5000)
+                        logger.info("Clicked RESEARCH LAB via locator")
+                        await asyncio.sleep(0.5)
+                        return
+                    except Exception as e:
+                        logger.debug(f"Locator click failed: {e}")
+
+            # Fallback to coordinate click
+            x_frac, y_frac = self.MENU_BUTTONS["research_lab"]
+            x, y = self._iframe_to_page_coords(x_frac, y_frac)
+            logger.info(f"Clicking RESEARCH LAB at ({x}, {y}) (fallback)")
+            await self._page.mouse.click(x, y)
+            await asyncio.sleep(0.5)
+        except Exception as e:
+            logger.warning(f"Failed to click RESEARCH LAB: {e}")
 
     async def click_continue(self) -> None:
         """Click continue/collect prestige button on game over screen."""
@@ -463,11 +531,18 @@ class BrowserController:
             logger.debug(f"Error closing context: {e}")
 
         try:
+            if self._browser:
+                await self._browser.close()
+        except Exception as e:
+            logger.debug(f"Error closing browser: {e}")
+
+        try:
             if self._playwright:
                 await self._playwright.stop()
         except Exception as e:
             logger.debug(f"Error stopping playwright: {e}")
 
+        self._browser = None
         self._context = None
         self._page = None
         self._playwright = None

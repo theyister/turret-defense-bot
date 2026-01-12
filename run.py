@@ -34,7 +34,9 @@ async def main():
         await run_wiki_scraper()
         return
 
-    bot = TurretBot(tick_rate=0.5, headless=False)
+    # Default to headless=True for servers without display
+    headless = "--visible" not in sys.argv
+    bot = TurretBot(tick_rate=0.5, headless=headless)
 
     if mode == "calibrate":
         await bot.calibrate()
