@@ -233,18 +233,18 @@ UPGRADE_COSTS: dict[PrestigeUpgrade, int] = {
     PrestigeUpgrade.HEALTH_2: 100,
 }
 
-# Upgrade priority order (most valuable first)
+# Upgrade priority order: Plasma Mortars > Cryo/Slow > Damage
 UPGRADE_PRIORITIES: list[PrestigeUpgrade] = [
-    PrestigeUpgrade.PLASMA_MORTAR,  # Unlocks powerful turret
-    PrestigeUpgrade.DAMAGE_1,
-    PrestigeUpgrade.SLOW_1,
-    PrestigeUpgrade.INCOME_1,
-    PrestigeUpgrade.DAMAGE_2,
+    PrestigeUpgrade.PLASMA_MORTAR,  # TOP PRIORITY: Unlocks powerful AoE turret
+    PrestigeUpgrade.SLOW_1,         # Cryo upgrades for longer slow effects
     PrestigeUpgrade.SLOW_2,
+    PrestigeUpgrade.DAMAGE_1,       # Then damage upgrades
+    PrestigeUpgrade.DAMAGE_2,
+    PrestigeUpgrade.SLOW_3,         # Max cryo
+    PrestigeUpgrade.DAMAGE_3,       # Max damage
+    PrestigeUpgrade.INCOME_1,       # Economy for faster turret purchases
     PrestigeUpgrade.RANGE_1,
-    PrestigeUpgrade.HEALTH_1,
-    PrestigeUpgrade.DAMAGE_3,
-    PrestigeUpgrade.SLOW_3,
+    PrestigeUpgrade.HEALTH_1,       # Survivability
     PrestigeUpgrade.INCOME_2,
     PrestigeUpgrade.RANGE_2,
     PrestigeUpgrade.HEALTH_2,

@@ -5,32 +5,49 @@ from collections import deque
 
 from loguru import logger
 
+from .maze import MazeBuilder, TowerPlacement
 from .models import GameState, BotAction, Action, TurretType, CellState
 
 
 class StrategyEngine:
-    """Decides what actions to take based on game state."""
+    """Decides what actions to take based on game state.
 
-    # Turret priorities for different game phases
-    EARLY_GAME_PRIORITY = [TurretType.SCATTER, TurretType.CRYO]
-    MID_GAME_PRIORITY = [TurretType.LASER, TurretType.TEMPORAL, TurretType.PLASMA]
-    LATE_GAME_PRIORITY = [TurretType.MOAT, TurretType.TEMPORAL, TurretType.PLASMA]
+    Strategy: Slow + Damage combo
+    - CRYO towers at chokepoints for crowd control
+    - TEMPORAL for extreme slowdown (priority upgrade target)
+    - SCATTER/LASER for DPS near slow towers
+    - PLASMA for AoE when unlocked
+    """
+
+    # Turret priorities: CRYO first for slow, then damage
+    # Priority order: Cryo > Temporal > Pulse Cannon (early) > Plasma Mortar (late)
+    EARLY_GAME_PRIORITY = [TurretType.CRYO, TurretType.SCATTER]
+    MID_GAME_PRIORITY = [TurretType.TEMPORAL, TurretType.CRYO, TurretType.LASER, TurretType.PLASMA]
+    LATE_GAME_PRIORITY = [TurretType.TEMPORAL, TurretType.PLASMA, TurretType.MOAT, TurretType.CRYO]
 
     # Wave thresholds for game phases
     EARLY_GAME_END = 30
     MID_GAME_END = 100
 
-    # Turret costs (approximate, need calibration)
+    # Turret costs (actual game costs)
     TURRET_COSTS = {
-        TurretType.CRYO: 50,
-        TurretType.SCATTER: 75,
-        TurretType.LASER: 100,
-        TurretType.PLASMA: 150,
-        TurretType.TEMPORAL: 200,
-        TurretType.MOAT: 300,
+        TurretType.CRYO: 25,       # Cheap slow tower
+        TurretType.SCATTER: 50,    # Basic damage
+        TurretType.LASER: 75,      # Range damage
+        TurretType.PLASMA: 100,    # AoE damage
+        TurretType.TEMPORAL: 150,  # Strong slow
+        TurretType.MOAT: 200,      # Area denial
     }
 
+    # Money reserve: don't spend below this threshold
+    MONEY_RESERVE = 50
+
+    # Build order ratios (slow : damage) for optimal combo
+    SLOW_TO_DAMAGE_RATIO = 0.4  # 40% slow towers, 60% damage
+
     def __init__(self):
+        self._maze_placements: list[TowerPlacement] = []
+        self._placements_executed: set[tuple[int, int]] = set()
         self._maze_plan: Optional[list[tuple[int, int]]] = None
         self._core_pos: Optional[tuple[int, int]] = None
 
@@ -73,75 +90,119 @@ class StrategyEngine:
         return turret_count > 10
 
     def _build_maze_action(self, state: GameState) -> Optional[BotAction]:
-        """Generate action to build maze structure."""
-        if not self._maze_plan:
-            self._generate_maze_plan(state)
+        """Generate action to build maze structure using MazeBuilder."""
+        # Generate maze plan on first call
+        if not self._maze_placements:
+            builder = MazeBuilder(
+                grid_width=state.grid_width or 16,
+                grid_height=state.grid_height or 16,
+                core_x=state.core_x or 8,
+                core_y=state.core_y or 8,
+            )
+            self._maze_placements = builder.build_optimal_maze()
+            logger.info(f"Generated maze with {len(self._maze_placements)} placements")
 
-        if not self._maze_plan:
-            return None
+        # Find next unexecuted placement (sorted by priority)
+        for placement in sorted(self._maze_placements):
+            pos = (placement.x, placement.y)
+            if pos in self._placements_executed:
+                continue
 
-        # Find next empty cell in maze plan
-        for x, y in self._maze_plan:
-            if 0 <= y < len(state.cells) and 0 <= x < len(state.cells[y]):
-                cell = state.cells[y][x]
+            # Check if position is still empty
+            if 0 <= placement.y < len(state.cells) and 0 <= placement.x < len(state.cells[placement.y]):
+                cell = state.cells[placement.y][placement.x]
                 if not cell.turret or cell.turret == TurretType.EMPTY:
-                    turret = self._get_turret_for_phase(state.wave)
-                    if self._can_afford(state, turret):
+                    if self._can_afford(state, placement.tower_type):
+                        self._placements_executed.add(pos)
                         return BotAction(
                             action=Action.PLACE_TURRET,
-                            x=x,
-                            y=y,
-                            turret_type=turret,
+                            x=placement.x,
+                            y=placement.y,
+                            turret_type=placement.tower_type,
                         )
 
         return None
 
-    def _generate_maze_plan(self, state: GameState) -> None:
-        """Generate a maze plan based on grid size and core position."""
-        if state.grid_width == 0 or state.grid_height == 0:
-            return
+    def _get_turret_for_phase(self, wave: int, state: GameState = None) -> TurretType:
+        """Get the best turret type for current phase, considering money and composition.
 
-        # Simple spiral maze pattern around core
-        # TODO: Implement proper pathfinding-based maze generation
-        center_x = state.core_x if state.core_x else state.grid_width // 2
-        center_y = state.core_y if state.core_y else state.grid_height // 2
-
-        self._maze_plan = []
-
-        # Create a ring around the core with one opening
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                x, y = center_x + dx, center_y + dy
-                # Skip the opening (top)
-                if dx == 0 and dy == -2:
-                    continue
-                # Skip the core itself
-                if dx == 0 and dy == 0:
-                    continue
-                if 0 <= x < state.grid_width and 0 <= y < state.grid_height:
-                    self._maze_plan.append((x, y))
-
-        logger.info(f"Generated maze plan with {len(self._maze_plan)} positions")
-
-    def _get_turret_for_phase(self, wave: int) -> TurretType:
-        """Get the best turret type for the current game phase."""
+        Build order strategy:
+        - Early (1-30): CRYO spam for slow, SCATTER for damage
+        - Mid (30-100): TEMPORAL priority, LASER for tough enemies
+        - Late (100+): TEMPORAL + PLASMA combo, MOAT for path damage
+        """
         if wave <= self.EARLY_GAME_END:
-            return self.EARLY_GAME_PRIORITY[0]
+            priority_list = list(self.EARLY_GAME_PRIORITY)
         elif wave <= self.MID_GAME_END:
-            return self.MID_GAME_PRIORITY[0]
+            priority_list = list(self.MID_GAME_PRIORITY)
         else:
-            return self.LATE_GAME_PRIORITY[0]
+            priority_list = list(self.LATE_GAME_PRIORITY)
+
+        money = state.money if state else 1000
+
+        # Check current tower composition for slow/damage balance
+        if state and state.cells:
+            slow_count, damage_count = self._count_tower_types(state)
+            total = slow_count + damage_count
+            if total > 0:
+                slow_ratio = slow_count / total
+                # If we have enough slow towers, prioritize damage
+                if slow_ratio >= self.SLOW_TO_DAMAGE_RATIO:
+                    damage_priority = [t for t in priority_list
+                                       if t not in (TurretType.CRYO, TurretType.TEMPORAL)]
+                    if damage_priority:
+                        priority_list = damage_priority
+
+        # Select best affordable turret from priority list (with reserve)
+        for turret in priority_list:
+            cost = self.TURRET_COSTS.get(turret, 100)
+            if money >= cost + self.MONEY_RESERVE:
+                return turret
+
+        # Fallback to any affordable turret
+        for turret in priority_list:
+            cost = self.TURRET_COSTS.get(turret, 100)
+            if money >= cost:
+                return turret
+
+        # Last resort: CRYO is cheapest
+        return TurretType.CRYO
+
+    def _count_tower_types(self, state: GameState) -> tuple[int, int]:
+        """Count slow vs damage towers for composition balance."""
+        slow_count = 0
+        damage_count = 0
+        slow_types = {TurretType.CRYO, TurretType.TEMPORAL}
+
+        for row in state.cells:
+            for cell in row:
+                if cell.turret and cell.turret != TurretType.EMPTY:
+                    if cell.turret in slow_types:
+                        slow_count += 1
+                    else:
+                        damage_count += 1
+
+        return slow_count, damage_count
 
     def _can_afford(self, state: GameState, turret: TurretType) -> bool:
-        """Check if we can afford a turret."""
+        """Check if we can afford a turret while maintaining reserve."""
+        cost = self.TURRET_COSTS.get(turret, 100)
+        return state.money >= cost + self.MONEY_RESERVE
+
+    def _can_afford_emergency(self, state: GameState, turret: TurretType) -> bool:
+        """Check if we can afford a turret (ignoring reserve for emergencies)."""
         cost = self.TURRET_COSTS.get(turret, 100)
         return state.money >= cost
 
     def _find_placement_opportunity(self, state: GameState) -> Optional[BotAction]:
         """Find a good spot to place a new turret."""
-        turret = self._get_turret_for_phase(state.wave)
+        turret = self._get_turret_for_phase(state.wave, state)
         if not self._can_afford(state, turret):
-            return None
+            # Try emergency afford (no reserve) if health is low
+            if state.health < 50 and self._can_afford_emergency(state, turret):
+                pass  # Allow placement without reserve
+            else:
+                return None
 
         # Look for empty cells along enemy path
         best_cell = self._find_best_empty_cell(state)

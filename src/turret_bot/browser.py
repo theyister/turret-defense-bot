@@ -38,12 +38,13 @@ class BrowserController:
 
     # Main menu button positions (as fraction of iframe dimensions)
     # Buttons are centered horizontally, stacked vertically
+    # Calibrated from screenshot analysis 2026-01-11
     MENU_BUTTONS = {
-        "start_game": (0.50, 0.35),      # START GAME
-        "how_to_play": (0.50, 0.45),     # HOW TO PLAY
-        "research_lab": (0.50, 0.55),    # RESEARCH LAB
-        "achievements": (0.50, 0.65),    # ACHIEVEMENTS
-        "leaderboard": (0.50, 0.75),     # LEADERBOARD
+        "start_game": (0.50, 0.40),      # START GAME (large blue button)
+        "how_to_play": (0.50, 0.50),     # HOW TO PLAY (text link)
+        "research_lab": (0.50, 0.58),    # RESEARCH LAB
+        "achievements": (0.50, 0.66),    # ACHIEVEMENTS
+        "leaderboard": (0.50, 0.74),     # LEADERBOARD
     }
 
     # Game over screen button positions
